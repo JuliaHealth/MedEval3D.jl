@@ -1,6 +1,6 @@
 # MedEval3D
 
-Project with set of CUDA accelerated  medical segmentation metrics.Mathemathical basis for metrics calculations are based on the work of the Taha et al. [1].
+Project with set of GPU accelerated medical segmentation metrics. The kernels are written with KernelAbstractions.jl and run on the CPU, on NVIDIA GPUs (CUDA.jl) and on Apple Silicon GPUs (Metal.jl). Mathemathical basis for metrics calculations are based on the work of the Taha et al. [1].
 
 ```
 ]add MedEval3D
@@ -15,13 +15,15 @@ using MedEval3D
 using MedEval3D.BasicStructs
 using MedEval3D.MainAbstractions
 
-arrGold = CUDA.ones(3,3,3)
-arrAlgoCPU = ones(3,3,3)
-arrAlgoCPU[1,1,1]=0
-arrAlgoCPU[3,3,3]=0
-arrAlgoCPU[3,2,3]=0
-arrAlgoCPU[3,2,2]=0
-arrAlgo =CuArray(arrAlgoCPU) 
+arrGold = ones(Float32,3,3,3)
+arrAlgo = ones(Float32,3,3,3)
+arrAlgo[1,1,1]=0
+arrAlgo[3,3,3]=0
+arrAlgo[3,2,3]=0
+arrAlgo[3,2,2]=0
+# the arrays above are on the CPU; to run on a GPU move both to it first
+# using CUDA;  arrGold = CuArray(arrGold);  arrAlgo = CuArray(arrAlgo)
+# using Metal; arrGold = MtlArray(arrGold); arrAlgo = MtlArray(arrAlgo)
 
 conf= ConfigurtationStruct(md=true)
 numberToLookFor = UInt8(1)
@@ -32,6 +34,26 @@ res= calcMetricGlobal(preparedDict,conf,arrGold,arrAlgo,numberToLookFor)
 res.md # will give 0.127
 
 ```
+# Backends
+
+`calcMetricGlobal` and the functions in `MedEval3D.Losses` run on the backend the two input arrays live on. Both arrays need to be on the same one.
+
+| | CPU (`Array`) | CUDA (`CuArray`) | Metal (`MtlArray`) |
+|---|---|---|---|
+| Dice, Jaccard, GCE, volume, Rand index, Cohen kappa, mutual information, variation of information | yes | yes, with a kernel written for CUDA.jl | yes |
+| Interclass correlation | yes | yes | yes |
+| Mahalanobis distance | yes | yes | yes |
+| `dice_loss`, `jaccard_loss`, `cross_entropy_loss`, `hausdorffdt_loss` | yes | yes | yes |
+| Hausdorff distance (`Housdorff` module) | no | yes | no |
+
+The rows marked yes for both the CPU and Metal use KernelAbstractions kernels. Those kernels are tested on the CPU and on Metal; they have not been run on an NVIDIA GPU yet.
+
+CUDA.jl is a weak dependency. `using MedEval3D` does not load it, and the kernels written directly against CUDA.jl (the Hausdorff distance and the confusion-matrix kernel that `CuArray` inputs use) load as a package extension once you run `using CUDA`. `MedEval3D.cudaExtension()` returns the module that holds them, for example `MedEval3D.cudaExtension().Housdorff`.
+
+Metal has no Float64. Keep the input arrays in an integer type or Float32 on Metal; the label passed as `numberToLookFor` is converted to the element type of each array on the CPU, and the returned metrics are Float64 on every backend. For the metrics the device only counts integers, so the CPU and Metal results are equal bit for bit. The losses sum Float32 values on the device, and the tests require each backend to match a Float64 CPU reference within 1e-5 relative.
+
+`]test MedEval3D` runs the tests in `test/portable` on the CPU and, when `Metal.functional()` or `CUDA.functional()` is true, on that GPU as well. Set `MEDEVAL3D_TEST_METAL=false` to keep the run on the CPU on a Mac. The test files outside `test/portable` need an NVIDIA GPU, PyCall and MONAI, and run only with `MEDEVAL3D_LEGACY_CUDA_TESTS=true`.
+
 # Details
 
 Programming model is based on the two phase metric evaluation. 
@@ -48,8 +70,8 @@ For executing othe metrics we need to specify appropriate ConfigurtationStruct, 
 
 First we need to specify input data
 ```
-arrGold = CuArray(...) # 3 dimansional CUDA array representing gold standard mask 
-arrAlgo = CuArray(...) # 3 dimansional CUDA array representing output of our algorithm - we want to compare it against gold standard ...
+arrGold = CuArray(...) # 3 dimansional array (Array, CuArray or MtlArray) representing gold standard mask 
+arrAlgo = CuArray(...) # 3 dimansional array on the same backend representing output of our algorithm - we want to compare it against gold standard ...
 ```
 
 Next proper configuration

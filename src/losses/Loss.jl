@@ -1,10 +1,18 @@
-using CUDA
+"""
+Segmentation losses (Dice, Jaccard, binary cross entropy, Hausdorff distance transform)
+written with KernelAbstractions, so they run on the backend the input arrays live on.
+
+The reductions use the chunked pattern described in `KAUtils`: Float32 partial sums on
+the device, added up in Float64 on the host.
+"""
+module Losses
 using KernelAbstractions
-using Atomix  # For atomic operations on GPU
+using Statistics
+using ..KAUtils
 
-backend = CUDABackend()
+export dice_loss, jaccard_loss, cross_entropy_loss, hausdorffdt_loss, distance_transform_edt
 
-# to match the dimensions of the mon ai library
+# to match the dimensions of the monai library
 function permute_data_format(x)
     dims = ndims(x)
     if dims == 4  # 2D case
@@ -14,263 +22,203 @@ function permute_data_format(x)
     end
 end
 
-@kernel function reduce_kernel_final!(input1, input2, output, total_elements)
-    # CUDA thread and block indexing
-    block_idx = (blockIdx().x - 1) * blockDim().x
-    idx = block_idx + threadIdx().x
-    tid = threadIdx().x
-
-    # Allocate shared memory for partial sums
-    local_sums = @localmem(Float32, 256)  # 256 = threads per block
-
-    # Initialize local shared memory
-    local_sums[tid] = 0.0f0
-
-    @synchronize
-
-    # Stride across array
-    stride = blockDim().x * gridDim().x
-
-    dims = ndims(input1)
-
-    for i in idx:stride:total_elements
-        if i <= total_elements
-            val = input1[i] * input2[i]
-            local_sums[tid] += val
-        end
+# sum(input1 .* input2), one partial per chunk
+@kernel function productSumPartialsKernel!(partials, @Const(input1), @Const(input2), chunk, total)
+    g = @index(Global, Linear)
+    first = (g - 1) * chunk + 1
+    last = min(g * chunk, total)
+    acc = 0.0f0
+    @inbounds for i in first:last
+        acc += input1[i] * input2[i]
     end
-
-    @synchronize
-
-    # Reduction within block using manual unroll
-    for s in (128, 64, 32, 16, 8, 4, 2, 1)
-        if tid <= s
-            local_sums[tid] += local_sums[tid + s]
-        end
-        @synchronize
-    end
-
-    # Only thread 1 updates the final output atomically
-    if tid == 1
-        Atomix.@atomic output[1] += local_sums[1]
-    end
+    @inbounds partials[g] = acc
 end
 
-@kernel function sum_kernel_final!(input, output, total_elements)
-    # Thread/block index
-    block_idx = (blockIdx().x - 1) * blockDim().x
-    idx = block_idx + threadIdx().x
-    tid = threadIdx().x
-
-    # Shared memory per block
-    local_sums = @localmem(Float32, 256)
-
-    local_sums[tid] = 0.0f0
-
-    @synchronize
-
-    stride = blockDim().x * gridDim().x
-
-    for i in idx:stride:total_elements
-        if i <= total_elements
-            local_sums[tid] += input[i]
-        end
+# sum(input), one partial per chunk
+@kernel function sumPartialsKernel!(partials, @Const(input), chunk, total)
+    g = @index(Global, Linear)
+    first = (g - 1) * chunk + 1
+    last = min(g * chunk, total)
+    acc = 0.0f0
+    @inbounds for i in first:last
+        acc += input[i]
     end
-
-    @synchronize
-
-    for s in (128, 64, 32, 16, 8, 4, 2, 1)
-        if tid <= s
-            local_sums[tid] += local_sums[tid + s]
-        end
-        @synchronize
-    end
-
-    if tid == 1
-        Atomix.@atomic output[1] += local_sums[1]
-    end
+    @inbounds partials[g] = acc
 end
 
-# cross entropy logic
-@kernel function cross_entropy_kernel_final!(input, target, output, epsilon, total_elements)
-    block_idx = (blockIdx().x - 1) * blockDim().x
-    idx = block_idx + threadIdx().x
-    tid = threadIdx().x
-
-    # Allocate shared memory
-    local_ce = @localmem(Float32, 256)
-    local_ce[tid] = 0.0f0
-
-    @synchronize
-
-    stride = blockDim().x * gridDim().x
-
-    for i in idx:stride:total_elements
-        if i <= total_elements
-            @inbounds begin
-                pred = clamp(input[i], epsilon, 1.0f0 - epsilon)
-                target_val = target[i]
-                ce = -target_val * log(pred) - (1.0f0 - target_val) * log(1.0f0 - pred)
-                local_ce[tid] += ce
-            end
-        end
+# binary cross entropy summed over a chunk
+@kernel function crossEntropyPartialsKernel!(partials, @Const(input), @Const(target), epsilon, chunk, total)
+    g = @index(Global, Linear)
+    first = (g - 1) * chunk + 1
+    last = min(g * chunk, total)
+    acc = 0.0f0
+    @inbounds for i in first:last
+        pred = clamp(input[i], epsilon, 1.0f0 - epsilon)
+        target_val = target[i]
+        acc += -target_val * log(pred) - (1.0f0 - target_val) * log(1.0f0 - pred)
     end
-
-    @synchronize
-
-    # Reduce within the block
-    for s in (128, 64, 32, 16, 8, 4, 2, 1)
-        if tid <= s
-            local_ce[tid] += local_ce[tid + s]
-        end
-        @synchronize
-    end
-
-    # Only thread 1 writes the final result
-    if tid == 1
-        Atomix.@atomic output[1] += local_ce[1]
-    end
+    @inbounds partials[g] = acc
 end
 
-function dice_loss(input::CuArray{Float32}, target::CuArray{Float32}; epsilon=1e-5, sigmoid=true)
+"launches a partial-sum kernel over `total` elements and returns the Float64 total"
+function reducePartials(kernel!, backend, total, args...)
+    chunk, ngroups = chunkLayout(total)
+    partials = KernelAbstractions.zeros(backend, Float32, ngroups)
+    kernel!(backend)(partials, args..., chunk, total; ndrange=ngroups)
+    KernelAbstractions.synchronize(backend)
+    return sum(Float64, Array(partials))
+end
+
+sigmoid!(x) = (x .= 1.0f0 ./ (1.0f0 .+ exp.(-x)); x)
+
+function checkLossInputs(input, target)
     @assert ndims(input) in (4, 5) "Input must be 4D or 5D"
     @assert size(input) == size(target) "Input and target must have the same shape"
-
-    input = permute_data_format(input)
-    target = permute_data_format(target)
-
-    if sigmoid
-        input .= 1.0 ./ (1.0 .+ exp.(-input))
-    end
-
-    # Total number of elements
-    total_elements = prod(size(input))
-
-    # Allocate GPU accumulators
-    intersection = CUDA.zeros(Float32, 1)
-    sum_input    = CUDA.zeros(Float32, 1)
-    sum_target   = CUDA.zeros(Float32, 1)
-
-    # Configure kernel launch
-    threads_per_block = 256
-    blocks = cld(total_elements, threads_per_block)
-
-    # Launch GPU kernels
-    reduce_kernel_final!(backend)(
-        input, target, intersection, total_elements;
-        ndrange = blocks * threads_per_block,
-        workgroupsize = threads_per_block
-    )
-
-    sum_kernel_final!(backend)(
-        input, sum_input, total_elements;
-        ndrange = blocks * threads_per_block,
-        workgroupsize = threads_per_block
-    )
-
-    sum_kernel_final!(backend)(
-        target, sum_target, total_elements;
-        ndrange = blocks * threads_per_block,
-        workgroupsize = threads_per_block
-    )
-
-    KernelAbstractions.synchronize(backend)
-
-    # Safely retrieve scalar values
-    numerator = 2.0f0 * CUDA.@allowscalar intersection[1] + epsilon
-    denominator = CUDA.@allowscalar sum_input[1] + CUDA.@allowscalar sum_target[1] + epsilon
-    dice = numerator / denominator
-
-    return 1.0f0 - dice
+    return commonBackend(input, target)
 end
 
-function jaccard_loss(input::CuArray{Float32}, target::CuArray{Float32}; epsilon=1e-5, sigmoid=true)
-    @assert ndims(input) in (4, 5) "Input must be 4D or 5D"
-    @assert size(input) == size(target) "Input and target must have same size"
+"""
+    dice_loss(input, target; epsilon=1e-5, sigmoid=true)
+
+`1 - (2 * sum(input .* target) + epsilon) / (sum(input) + sum(target) + epsilon)` over all
+elements of two 4D or 5D Float32 arrays on the same backend. With `sigmoid=true` the
+logistic function is applied to `input` first.
+"""
+function dice_loss(input::AbstractArray{Float32}, target::AbstractArray{Float32}; epsilon=1e-5, sigmoid=true)
+    backend = checkLossInputs(input, target)
 
     input = permute_data_format(input)
     target = permute_data_format(target)
 
     if sigmoid
-        input .= 1.0 ./ (1.0 .+ exp.(-input))
+        sigmoid!(input)
     end
 
-    total_elements = prod(size(input))
+    total_elements = length(input)
+    intersection = reducePartials(productSumPartialsKernel!, backend, total_elements, input, target)
+    sum_input = reducePartials(sumPartialsKernel!, backend, total_elements, input)
+    sum_target = reducePartials(sumPartialsKernel!, backend, total_elements, target)
 
-    # Allocate GPU accumulators
-    intersection = CUDA.zeros(Float32, 1)
-    union_sum    = CUDA.zeros(Float32, 1)
+    numerator = 2 * intersection + epsilon
+    denominator = sum_input + sum_target + epsilon
+    return 1 - numerator / denominator
+end
 
-    # Prepare union array: input + target - (input * target)
-    union_input = CUDA.zeros(Float32, size(input))
+"""
+    jaccard_loss(input, target; epsilon=1e-5, sigmoid=true)
+
+`1 - (intersection + epsilon) / (union + epsilon)` with
+`intersection = sum(input .* target)` and `union = sum(input .+ target .- input .* target)`.
+"""
+function jaccard_loss(input::AbstractArray{Float32}, target::AbstractArray{Float32}; epsilon=1e-5, sigmoid=true)
+    backend = checkLossInputs(input, target)
+
+    input = permute_data_format(input)
+    target = permute_data_format(target)
+
+    if sigmoid
+        sigmoid!(input)
+    end
+
+    total_elements = length(input)
+
+    # union array: input + target - (input * target)
+    union_input = similar(input)
     @. union_input = input + target - (input * target)
 
-    # Kernel config
-    threads_per_block = 256
-    blocks = cld(total_elements, threads_per_block)
+    intersection = reducePartials(productSumPartialsKernel!, backend, total_elements, input, target)
+    union_sum = reducePartials(sumPartialsKernel!, backend, total_elements, union_input)
 
-    # Launch kernels
-    reduce_kernel_final!(backend)(
-        input, target, intersection, total_elements;
-        ndrange = blocks * threads_per_block,
-        workgroupsize = threads_per_block
-    )
-
-    sum_kernel_final!(backend)(
-        union_input, union_sum, total_elements;
-        ndrange = blocks * threads_per_block,
-        workgroupsize = threads_per_block
-    )
-
-    KernelAbstractions.synchronize(backend)
-
-    # Safely read scalars
-    intersection_val = CUDA.@allowscalar intersection[1]
-    union_val = CUDA.@allowscalar union_sum[1]
-
-    jaccard = (intersection_val + epsilon) / (union_val + epsilon)
-
-    return 1.0f0 - jaccard
+    return 1 - (intersection + epsilon) / (union_sum + epsilon)
 end
 
+"""
+    cross_entropy_loss(input, target; epsilon=1e-5, sigmoid=true)
 
-function cross_entropy_loss(input::CuArray{Float32}, target::CuArray{Float32}; epsilon=1e-5, sigmoid=true)
-    @assert ndims(input) in (4, 5) "Input must be 4D or 5D"
-    @assert size(input) == size(target) "Input and target must have same size"
+Mean binary cross entropy over all elements; predictions are clamped to
+`[epsilon, 1 - epsilon]` before the logarithm.
+"""
+function cross_entropy_loss(input::AbstractArray{Float32}, target::AbstractArray{Float32}; epsilon=1e-5, sigmoid=true)
+    backend = checkLossInputs(input, target)
 
     input = permute_data_format(input)
     target = permute_data_format(target)
 
     if sigmoid
-        input .= 1.0f0 ./ (1.0f0 .+ exp.(-input))
+        sigmoid!(input)
     end
 
-    total_elements = prod(size(input))
-
-    # Output accumulator
-    ce_sum = CUDA.zeros(Float32, 1)
-
-    # Kernel configuration
-    threads_per_block = 256
-    blocks = cld(total_elements, threads_per_block)
-
-    # Launch the cross entropy kernel
-    cross_entropy_kernel_final!(backend)(
-        input, target, ce_sum, epsilon, total_elements;
-        ndrange = blocks * threads_per_block,
-        workgroupsize = threads_per_block
-    )
-
-    KernelAbstractions.synchronize(backend)
-
-    # Safely read and normalize
-    total_ce = CUDA.@allowscalar ce_sum[1]
-    return total_ce / Float32(total_elements)
+    total_elements = length(input)
+    total_ce = reducePartials(crossEntropyPartialsKernel!, backend, total_elements, input, target, Float32(epsilon))
+    return total_ce / total_elements
 end
 
 # Hausdorff Loss
 
-function distance_field(mask::CuArray{Bool})
+# one dimensional squared distance transform of the sampled function f (Felzenszwalb and
+# Huttenlocher, "Distance Transforms of Sampled Functions"); v, z are work buffers
+function squaredDistance1d!(d, f, v, z)
+    n = length(f)
+    k = 0
+    @inbounds for q in 1:n
+        isfinite(f[q]) || continue
+        while k > 0
+            s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * (q - v[k]))
+            if s <= z[k]
+                k -= 1
+            else
+                z[k+1] = s
+                break
+            end
+        end
+        k += 1
+        v[k] = q
+        k == 1 && (z[1] = -Inf)
+    end
+    if k == 0
+        fill!(d, Inf)
+        return d
+    end
+    j = 1
+    @inbounds for q in 1:n
+        while j < k && z[j+1] < q
+            j += 1
+        end
+        d[q] = (q - v[j])^2 + f[v[j]]
+    end
+    return d
+end
+
+"""
+    distance_transform_edt(mask::AbstractArray{Bool})
+
+Exact Euclidean distance from every `true` element of `mask` to the nearest `false`
+element; `false` elements get 0. Same definition as `scipy.ndimage.distance_transform_edt`.
+Runs on the CPU.
+"""
+function distance_transform_edt(mask::AbstractArray{Bool,N}) where {N}
+    squared = [m ? Inf : 0.0 for m in mask]
+    for dim in 1:N
+        n = size(squared, dim)
+        f = Vector{Float64}(undef, n)
+        d = Vector{Float64}(undef, n)
+        v = Vector{Int}(undef, n)
+        z = Vector{Float64}(undef, n + 1)
+        for line in eachslice(squared; dims=Tuple(setdiff(1:N, dim)))
+            copyto!(f, line)
+            squaredDistance1d!(d, f, v, z)
+            copyto!(line, d)
+        end
+    end
+    return sqrt.(squared)
+end
+
+"""
+distance field of every (n, c) item of a 4D or 5D Bool array: distance to the border from
+inside plus distance to the border from outside, 0 for items that are all true or all
+false. Computed on the CPU and moved to `backend`.
+"""
+function distance_field(mask::AbstractArray{Bool}, backend)
     mask_cpu = Array(mask)
     nd = ndims(mask_cpu)
     N, C = size(mask_cpu)[1:2]
@@ -278,8 +226,8 @@ function distance_field(mask::CuArray{Bool})
     for n in 1:N, c in 1:C
         m = nd == 4 ? mask_cpu[n, c, :, :] : mask_cpu[n, c, :, :, :]
         if any(m) && !all(m)
-            fg = Float32.(sp.distance_transform_edt(m))
-            bg = Float32.(sp.distance_transform_edt(.!m))
+            fg = Float32.(distance_transform_edt(m))
+            bg = Float32.(distance_transform_edt(.!m))
 
             if nd == 4
                 out_cpu[n, c, :, :] = fg + bg
@@ -288,64 +236,64 @@ function distance_field(mask::CuArray{Bool})
             end
         end
     end
-    return CuArray(out_cpu)
+    out = KernelAbstractions.allocate(backend, Float32, size(out_cpu))
+    copyto!(out, out_cpu)
+    return out
 end
 
-@kernel function hausdorffdt_loss_kernel(pred, target, pred_dt, target_dt, loss, α, dims::NTuple)
-    idxs = @index(Global, NTuple)
-    if length(dims) == 4
-        N, C, H, W = dims
-        n, c, h, w = idxs
-        if n <= N && c <= C && h <= H && w <= W
-            err = (pred[n, c, h, w] - target[n, c, h, w])^2
-            dist = pred_dt[n, c, h, w]^α + target_dt[n, c, h, w]^α
-            loss[n, c, h, w] = err * dist
-        end
-    elseif length(dims) == 5
-        N, C, D, H, W = dims
-        n, c, d, h, w = idxs
-        if n <= N && c <= C && d <= D && h <= H && w <= W
-            err = (pred[n, c, d, h, w] - target[n, c, d, h, w])^2
-            dist = pred_dt[n, c, d, h, w]^α + target_dt[n, c, d, h, w]^α
-            loss[n, c, d, h, w] = err * dist
-        end
+@kernel function hausdorffdt_loss_kernel(loss, @Const(pred), @Const(target), @Const(pred_dt), @Const(target_dt), α)
+    i = @index(Global, Linear)
+    @inbounds begin
+        err = (pred[i] - target[i])^2
+        dist = pred_dt[i]^α + target_dt[i]^α
+        loss[i] = err * dist
     end
 end
 
-function hausdorffdt_loss(input::CuArray{Float32}, target::CuArray{Float32};
-                              α::Float64=2.0,
+"""
+    hausdorffdt_loss(input, target; α=2.0, sigmoid=false, include_background=false, reduction=:mean, batch=false)
+
+Hausdorff distance transform loss (Karimi and Salcudean), the same formula as
+`monai.losses.HausdorffDTLoss`: `(input - target)^2 * (dt(input)^α + dt(target)^α)`,
+averaged over the spatial dimensions and reduced with `reduction` (`:mean`, `:sum`, `:none`).
+Inputs use the layout `(C, H, W, N)` or `(C, D, H, W, N)`. With `include_background=false`
+the first channel is dropped when there is more than one. The distance transforms are
+computed on the CPU, the rest on the backend of the inputs.
+"""
+function hausdorffdt_loss(input::AbstractArray{Float32}, target::AbstractArray{Float32};
+                              α::Real=2.0,
                               sigmoid::Bool=false,
                               include_background::Bool=false,
                               reduction::Symbol=:mean,
                               batch::Bool=false)
 
     @assert size(input) == size(target)
-    backend = CUDABackend()
-    dims = size(input)
+    @assert ndims(input) in (4, 5) "Input must be 4D or 5D"
+    backend = commonBackend(input, target)
 
     input = permute_data_format(input)
     target = permute_data_format(target)
 
     if sigmoid
-        input .= 1.0f0 ./ (1.0f0 .+ exp.(-input))
+        sigmoid!(input)
     end
 
-    if !include_background && dims[2] > 1
+    # after the permute the layout is (N, C, spatial...), so dimension 2 is the channel
+    if !include_background && size(input, 2) > 1
         input = input[:, 2:end, :, :, :]
         target = target[:, 2:end, :, :, :]
-        dims = size(input)
     end
 
     pred_mask = input .> 0.5f0
     target_mask = target .> 0.5f0
 
-    pred_dt = distance_field(pred_mask)
-    target_dt = distance_field(target_mask)
+    pred_dt = distance_field(pred_mask, backend)
+    target_dt = distance_field(target_mask, backend)
 
     loss = similar(input)
-    kernel = hausdorffdt_loss_kernel(backend, 256)
-    kernel(input, target, pred_dt, target_dt, loss, α, dims; ndrange=tuple(dims...))
-    
+    kernel = hausdorffdt_loss_kernel(backend)
+    kernel(loss, input, target, pred_dt, target_dt, Float32(α); ndrange=length(loss))
+    KernelAbstractions.synchronize(backend)
 
     # Determine reduction axes
     nd = ndims(input)
@@ -371,3 +319,5 @@ function hausdorffdt_loss(input::CuArray{Float32}, target::CuArray{Float32};
         error("Unsupported reduction mode: $reduction")
     end
 end
+
+end#Losses
