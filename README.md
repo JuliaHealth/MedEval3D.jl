@@ -1,58 +1,84 @@
 # MedEval3D
 
+[![CI](https://github.com/JuliaHealth/MedEval3D.jl/actions/workflows/CI.yml/badge.svg?branch=master)](https://github.com/JuliaHealth/MedEval3D.jl/actions/workflows/CI.yml)
+[![codecov](https://codecov.io/gh/JuliaHealth/MedEval3D.jl/branch/master/graph/badge.svg)](https://codecov.io/gh/JuliaHealth/MedEval3D.jl)
+[![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://juliahealth.org/MedEval3D.jl/dev)
+
 Project with set of GPU accelerated medical segmentation metrics. The kernels are written with KernelAbstractions.jl and run on the CPU, on NVIDIA GPUs (CUDA.jl) and on Apple Silicon GPUs (Metal.jl). Mathemathical basis for metrics calculations are based on the work of the Taha et al. [1].
 
-```
-]add MedEval3D
+# Installation
+
+MedEval3D needs Julia 1.10 or later.
+
+```julia
+using Pkg
+Pkg.add("MedEval3D")
 ```
 
-# Example
+CUDA.jl and Metal.jl are not installed with the package. Add the one that matches your GPU when you want to run on it.
 
-Example for calculating Mahalinobis distance
-```
+# Quick example
 
+The Dice coefficient and the Mahalanobis distance of a 3 x 3 x 3 mask in which four voxels are missing, on the CPU:
+
+```julia
 using MedEval3D
 using MedEval3D.BasicStructs
 using MedEval3D.MainAbstractions
 
-arrGold = ones(Float32,3,3,3)
-arrAlgo = ones(Float32,3,3,3)
-arrAlgo[1,1,1]=0
-arrAlgo[3,3,3]=0
-arrAlgo[3,2,3]=0
-arrAlgo[3,2,2]=0
-# the arrays above are on the CPU; to run on a GPU move both to it first
+# the reference mask and the mask to score: two arrays of the same size
+arrGold = ones(Float32, 3, 3, 3)
+arrAlgo = ones(Float32, 3, 3, 3)
+arrAlgo[1, 1, 1] = 0
+arrAlgo[3, 3, 3] = 0
+arrAlgo[3, 2, 3] = 0
+arrAlgo[3, 2, 2] = 0
+# to run on a GPU move both arrays to it first
 # using CUDA;  arrGold = CuArray(arrGold);  arrAlgo = CuArray(arrAlgo)
 # using Metal; arrGold = MtlArray(arrGold); arrAlgo = MtlArray(arrAlgo)
 
-conf= ConfigurtationStruct(md=true)
-numberToLookFor = UInt8(1)
+conf = ConfigurtationStruct(dice=true, md=true)   # the metrics to compute (the struct name is spelled this way)
+numberToLookFor = 1                               # the label of the structure in both arrays
 
-preparedDict=MainAbstractions.prepareMetrics(conf)
+preparedDict = prepareMetrics(conf)
+res = calcMetricGlobal(preparedDict, conf, arrGold, arrAlgo, numberToLookFor)
 
-res= calcMetricGlobal(preparedDict,conf,arrGold,arrAlgo,numberToLookFor)
-res.md # will give 0.127
-
+res.dice     # 0.92
+res.md       # 0.12698106551657465
+res.jaccard  # -1.0, a metric that was not requested
 ```
+
+The arrays are compared voxel by voxel. MedEval3D takes no voxel spacing, origin or direction, so both masks have to be on the same grid before the call.
+
+# Documentation
+
+[juliahealth.org/MedEval3D.jl/dev](https://juliahealth.org/MedEval3D.jl/dev) has a tutorial, how-to guides (choosing metrics, multi-class masks, empty masks, losses, GPUs), the API reference and an explanation of what each metric measures with its formula. The sources are in `docs/`.
+
 # Backends
 
 `calcMetricGlobal` and the functions in `MedEval3D.Losses` run on the backend the two input arrays live on. Both arrays need to be on the same one.
 
 | | CPU (`Array`) | CUDA (`CuArray`) | Metal (`MtlArray`) |
 |---|---|---|---|
-| Dice, Jaccard, GCE, volume, Rand index, Cohen kappa, mutual information, variation of information | yes | yes, with a kernel written for CUDA.jl | yes |
-| Interclass correlation | yes | yes | yes |
-| Mahalanobis distance | yes | yes | yes |
-| `dice_loss`, `jaccard_loss`, `cross_entropy_loss`, `hausdorffdt_loss` | yes | yes | yes |
+| Dice, Jaccard, global consistency error, volume similarity, adjusted Rand index, Cohen kappa, mutual information, variation of information | yes | yes, with a kernel written for CUDA.jl | yes |
+| Interclass correlation | yes | not yet run | yes |
+| Mahalanobis distance | yes | not yet run | yes |
+| `dice_loss`, `jaccard_loss`, `cross_entropy_loss`, `hausdorffdt_loss` | yes | not yet run | yes |
 | Hausdorff distance (`Housdorff` module) | no | yes | no |
 
-The rows marked yes for both the CPU and Metal use KernelAbstractions kernels. Those kernels are tested on the CPU and on Metal; they have not been run on an NVIDIA GPU yet.
+The rows marked yes for both the CPU and Metal use KernelAbstractions kernels, which are tested on the CPU and on Metal. "Not yet run" marks the rows where a `CuArray` would use those same kernels through KernelAbstractions: that combination has not been run on an NVIDIA GPU. The CUDA column has no automated test, because CI has no NVIDIA GPU.
 
 CUDA.jl is a weak dependency. `using MedEval3D` does not load it, and the kernels written directly against CUDA.jl (the Hausdorff distance and the confusion-matrix kernel that `CuArray` inputs use) load as a package extension once you run `using CUDA`. `MedEval3D.cudaExtension()` returns the module that holds them, for example `MedEval3D.cudaExtension().Housdorff`.
 
-Metal has no Float64. Keep the input arrays in an integer type or Float32 on Metal; the label passed as `numberToLookFor` is converted to the element type of each array on the CPU, and the returned metrics are Float64 on every backend. For the metrics the device only counts integers, so the CPU and Metal results are equal bit for bit. The losses sum Float32 values on the device, and the tests require each backend to match a Float64 CPU reference within 1e-5 relative.
+Metal has no Float64. Keep the input arrays in an integer type or Float32 on Metal; the label passed as `numberToLookFor` is converted to the element type of each array before it is sent to the device, and the returned metrics are Float64 on every backend. For the metrics the device only counts integers, so the CPU and Metal results are equal bit for bit. The losses sum Float32 values on the device, and the tests require each backend to match a Float64 CPU reference within 1e-5 relative.
 
-`]test MedEval3D` runs the tests in `test/portable` on the CPU and, when `Metal.functional()` or `CUDA.functional()` is true, on that GPU as well. Set `MEDEVAL3D_TEST_METAL=false` to keep the run on the CPU on a Mac. The test files outside `test/portable` need an NVIDIA GPU, PyCall and MONAI, and run only with `MEDEVAL3D_LEGACY_CUDA_TESTS=true`.
+# Tests
+
+`]test MedEval3D` runs the tests in `test/portable` on the CPU and, when `Metal.functional()` or `CUDA.functional()` is true, on that GPU as well. Set `MEDEVAL3D_TEST_METAL=false` to keep the run on the CPU on a Mac; CI does. The test files outside `test/portable` need an NVIDIA GPU, PyCall and MONAI, and run only with `MEDEVAL3D_LEGACY_CUDA_TESTS=true`.
+
+# Contributing
+
+Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) describes how to report an issue, run the tests and build the documentation. The project follows the [JuliaHealth community standards](CODE_OF_CONDUCT.md).
 
 # Details
 
@@ -63,7 +89,7 @@ First phase is invoked as a preparation step in order to calculate variables tha
 Second phase is invoked with an image array and gold standard segmentation together with variables calculated in the preparation step. Additionally to enable reliable calculation in multiple function invocations all data stractures are set to initial values (ussually 0).
 
 For more theory You may look into paper that is currently in development https://www.overleaf.com/project/60f54dd02d12a4796b60026d.
-In case of any questions to this package or to the rest of medical segmentation framework (currently also visualization and segmentation tool at https://github.com/jakubMitura14/MedEye3d.jl) ask me on github or linkedIn https://www.linkedin.com/in/jakub-mitura-7b2013151/
+In case of any questions to this package or to the rest of medical segmentation framework (currently also visualization and segmentation tool at https://github.com/JuliaHealth/MedEye3d.jl) ask me on github or linkedIn https://www.linkedin.com/in/jakub-mitura-7b2013151/
 
 
 For executing othe metrics we need to specify appropriate ConfigurtationStruct, we can do multiple metrics at once and it will run in similar time as single metric (most of the computations are reused)
@@ -87,7 +113,7 @@ preparedDict=MainAbstractions.prepareMetrics(conf)
 Last step is invoking metrics
 
 ```
-res = calcMetricGlobal(preparedDict,conf,arrGold,arrAlgo,numberToLookFor))
+res = calcMetricGlobal(preparedDict,conf,arrGold,arrAlgo,numberToLookFor)
 ```
 Now we access the Result using the field name of the ResultMetrics struct (reference in the end)
 
@@ -101,6 +127,7 @@ Now we access the Result using the field name of the ResultMetrics struct (refer
 Reference to ConfigurtationStruct and ResultMetrics
 ```
 struct ConfigurtationStruct
+    sliceWiseMetrics::Bool = false # not used by calcMetricGlobal
     dice::Bool = false #dice coefficient
     jaccard::Bool = false #jaccard coefficient
     gce::Bool = false #global consistency error
@@ -110,7 +137,10 @@ struct ConfigurtationStruct
     kc::Bool= false # Kohen Cappa
     mi::Bool= false # mutual information
     vi::Bool= false # variation Of Information
-    
+    md::Bool= false # mahalanobis distance
+    hd::Bool= false # hausdorff distance, not computed by calcMetricGlobal
+end
+
 mutable struct ResultMetrics
     dice::Float64 = -1.0 #dice coefficient
     jaccard::Float64 =  -1.0 #jaccard coefficient
@@ -122,6 +152,7 @@ mutable struct ResultMetrics
     mi::Float64 = -1.0 # mutual information
     vi::Float64 = -1.0 # variation Of Information
     md::Float64 = -1.0 # mahalanobis distance
+    hd::Float64 = -1.0 # hausdorff distance
 end      
     
 ```
