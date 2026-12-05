@@ -1,0 +1,43 @@
+name: Documenter
+
+on:
+  push:
+    branches:
+      - master
+    tags: ['*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write        # deploydocs pushes the built site to the gh-pages branch
+  statuses: write        # deploydocs posts the documenter/deploy commit status
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # never cancel a deployment from master or a tag half way through a push to gh-pages
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docs:
+    name: Build and deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # DocumenterVitepress reads the tags to build the version list
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.11'
+      - uses: julia-actions/cache@v2
+      - name: Install the documentation environment
+        run: julia --color=yes --project=docs -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+      - name: Build the site, run the doctests and deploy
+        # docs/make.jl runs npm install (from docs/package-lock.json) and the VitePress build
+        # with the Node.js that DocumenterVitepress ships, so the job needs no setup-node step.
+        # It deploys only for pushes to master, tags and pull requests from this repository.
+        run: julia --color=yes --project=docs docs/make.jl
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCUMENTER_KEY: ${{ secrets.DOCUMENTER_KEY }}
