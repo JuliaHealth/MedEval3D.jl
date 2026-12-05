@@ -2,7 +2,7 @@
 based on  https://github.com/Visceral-Project/EvaluateSegmentation/blob/master/source/MutualInformationMetric.h
 """
 module InformationTheorhetic
-using ..BasicStructs, Parameters,  CUDA
+using ..BasicStructs, Parameters
 
 """
 calculate mutual information  based on precalulated constants
