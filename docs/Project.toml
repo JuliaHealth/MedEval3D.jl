@@ -1,0 +1,11 @@
+[deps]
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+DocumenterVitepress = "4710194d-e776-4893-9690-8d956a29c365"
+MedEval3D = "07fe485e-7252-451c-a484-d20a4cdbbf79"
+
+[compat]
+Documenter = "1.20"
+# Exact pin. docs/package.json and docs/package-lock.json are copies made for this version
+# of DocumenterVitepress; see "Building the documentation" in CONTRIBUTING.md before changing it.
+DocumenterVitepress = "=0.3.10"
+julia = "1.10"

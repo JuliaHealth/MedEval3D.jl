@@ -1,0 +1,19 @@
+# Files under src/ that no code path loads: nothing includes them, neither the module
+# (src/MedEval3D.jl) nor the CUDA extension (ext/MedEval3DCUDAExt.jl). They are scratch
+# and superseded code and would count as uncovered lines of the package.
+# The files that the CUDA extension includes stay in the report: they are shipped code that
+# the hosted runners, which have no NVIDIA GPU, can not execute.
+ignore:
+  - "src/playgrounds"
+  - "src/benchmarks"
+  - "src/distanceMetrics/Mahalanobis.jl"
+  - "src/distanceMetrics/Housdorff/SimplerHousdorff.jl"
+  - "src/distanceMetrics/Housdorff/mainHouseDorffKernel"
+  - "src/distanceMetrics/Housdorff/verB/ResultProcess.jl"
+  - "src/distanceMetrics/Housdorff/verB/prepareDataHouss.jl"
+  - "src/kernels/SliceWiseKernel.jl"
+  - "src/primaryMetics"
+  - "src/structs/IntermediateData.jl"
+  - "src/utils/KernelConfigurations.jl"
+
+comment: false

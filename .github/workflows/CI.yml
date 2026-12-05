@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+    tags: ['*']
   pull_request:
   workflow_dispatch:
 
@@ -18,6 +19,7 @@ jobs:
   test:
     name: Julia ${{ matrix.julia-version }} - ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -28,6 +30,12 @@ jobs:
         os:
           - ubuntu-latest
           - macos-latest   # Apple Silicon
+    env:
+      # CI runs the suite on the CPU only. Without this variable the tests add the Metal
+      # backend on a Mac whenever Metal.functional() is true, which would make the result
+      # depend on the GPU of the runner. Run the Metal tests on real hardware with
+      # `julia --project -e 'using Pkg; Pkg.test()'`.
+      MEDEVAL3D_TEST_METAL: 'false'
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
@@ -35,7 +43,10 @@ jobs:
           version: ${{ matrix.julia-version }}
       - uses: julia-actions/cache@v2
       - uses: julia-actions/julia-buildpkg@v1
-      # The suite always runs on the CPU. It adds the Metal backend when Metal.functional()
-      # and the CUDA backend when CUDA.functional(); the hosted macOS runners only have a
-      # paravirtualized GPU, so Metal results also need a run on real hardware.
       - uses: julia-actions/julia-runtest@v1
+      - uses: julia-actions/julia-processcoverage@v1
+      - uses: codecov/codecov-action@v4
+        with:
+          files: lcov.info
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false

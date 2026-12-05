@@ -4,13 +4,16 @@ using ..BasicStructs, Parameters
 
 
 """
-calculate adjusted rand index based on precalulated constants
-abcds - list of basic metrics - in the order [a,b,c,d ] 
-res - ResultMetrics struct holding result of all metrics calculated for given run
-here n = TP + FP + TN + FN - so all elements
+    calculateAdjustedRandIndex(tn, tp, fp, fn)::Float64
+
+Adjusted Rand index (Hubert and Arabie) of the two masks from the four confusion counts, with
+the pair counts `a`, `b`, `c`, `d` of Taha and Hanbury (2015). 1 for identical masks, close to
+0 for masks that agree as often as chance. Returns 0.0 when the index is undefined: both masks
+empty, or both filling the whole volume.
 """
 function calculateAdjustedRandIndex(tn,tp,fp, fn) ::Float64
-	
+    # Float64 before any product: the CUDA kernel hands over UInt32 counts, and tp*tp wraps above 65535
+    tn, tp, fp, fn = Float64(tn), Float64(tp), Float64(fp), Float64(fn)
     n= tn+tp+fp+fn
 
 		  coltot1 = tn + fp;

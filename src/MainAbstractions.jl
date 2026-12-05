@@ -9,8 +9,10 @@ using ..KAUtils, ..ConfusionCounts, ..InterClassCorrKernel, ..MeansMahalinobis
 export prepareMetrics, calcMetricGlobal
 
 """
-function created to prepare  kernel launch - required data is summarized in the ConfigurtationStruct
-    confStruct- specified by the user - where is the summary of what metrics should be measured
+    prepareMetrics(confStruct::ConfigurtationStruct)
+
+The dictionary `calcMetricGlobal` takes as its first argument. Create it once and pass it to
+every call that uses the same `confStruct`.
 
 The KernelAbstractions kernels need no preparation, so the dictionary starts empty. A backend
 that has a launch configuration worth caching (the CUDA extension caches the thread and block
@@ -60,27 +62,39 @@ function confusionMetrics(backend, preparedDict, confStruct, gold, segm, numberT
 end
 
 """
-executing metrics calculations
-    preparedDict - dictionary created in the preparatory step
-    confStruct- specified by the user - where is the summary of what metrics should be measured
-    goldGPU,segmGPU - 3 dimensional arrays representing gold standard and output of our algorithm,
-        both on the same KernelAbstractions backend (Array, CuArray, MtlArray ...)
-    numberToLookFor - number representing the label of intrest in the arrays
+    calcMetricGlobal(preparedDict, confStruct, goldGPU, segmGPU, numberToLookFor)::ResultMetrics
+
+Computes the metrics marked in `confStruct` for one label and returns them in a
+`ResultMetrics`.
+
+- `preparedDict`: the dictionary from `prepareMetrics(confStruct)`
+- `confStruct`: a `ConfigurtationStruct` with the wanted metrics set to `true`
+- `goldGPU`, `segmGPU`: the gold standard and the output of the algorithm, two arrays of the
+  same size on the same KernelAbstractions backend (`Array`, `CuArray`, `MtlArray` ...). The
+  Mahalanobis distance (`md`) needs 3 dimensional arrays.
+- `numberToLookFor`: the label of interest. A voxel belongs to a mask when it equals this
+  value; the value is converted to the element type of each array.
+
+The arrays are compared voxel by voxel. The function takes no voxel spacing, origin or
+direction, so both arrays have to be on the same grid already.
 """
 function calcMetricGlobal(preparedDict, confStruct, goldGPU, segmGPU, numberToLookFor)::ResultMetrics
     res = ResultMetrics()
+    # a CPU mask such as `arr .> 0` is a BitArray, which has no KernelAbstractions backend
+    goldGPU, segmGPU = denseArray(goldGPU), denseArray(segmGPU)
     backend = commonBackend(goldGPU, segmGPU)
 
     if (isAnyConfusionMatrixMetric(confStruct))
         metricsTuplGlobal = confusionMetrics(backend, preparedDict, confStruct, goldGPU, segmGPU, numberToLookFor)
-        res.dice = metricsTuplGlobal[4]
-        res.jaccard = metricsTuplGlobal[5]
-        res.gce = metricsTuplGlobal[6]
-        res.randInd = metricsTuplGlobal[7]
-        res.kc = metricsTuplGlobal[8]
-        res.vol = metricsTuplGlobal[9]
-        res.mi = metricsTuplGlobal[10]
-        res.vi = metricsTuplGlobal[11]
+        # only the requested entries were filled in; the others stay at -1.0 in `res`
+        if (confStruct.dice) res.dice = metricsTuplGlobal[4] end
+        if (confStruct.jaccard) res.jaccard = metricsTuplGlobal[5] end
+        if (confStruct.gce) res.gce = metricsTuplGlobal[6] end
+        if (confStruct.randInd) res.randInd = metricsTuplGlobal[7] end
+        if (confStruct.kc) res.kc = metricsTuplGlobal[8] end
+        if (confStruct.vol) res.vol = metricsTuplGlobal[9] end
+        if (confStruct.mi) res.mi = metricsTuplGlobal[10] end
+        if (confStruct.vi) res.vi = metricsTuplGlobal[11] end
     end
     if (confStruct.ic)
         res.ic = InterClassCorrKernel.calculateInterclassCorr(goldGPU, segmGPU, numberToLookFor)
