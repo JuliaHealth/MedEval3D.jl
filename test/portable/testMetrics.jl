@@ -34,11 +34,9 @@
             @test res.vol ≈ refVolume(refArgs...) rtol = 1e-12
             @test res.gce ≈ refGce(refArgs...) rtol = 1e-12
             @test res.randInd ≈ refAdjustedRand(refArgs...) rtol = 1e-9
-            # the package rounds an intermediate of kappa, mutual information and variation of
-            # information to Float32, so these three agree with Float64 references to about 1e-6
-            @test res.kc ≈ refKappa(refArgs...) rtol = 1e-5
-            @test res.mi ≈ refMutualInformation(refArgs...) rtol = 1e-5
-            @test res.vi ≈ refVariationOfInformation(refArgs...) rtol = 1e-5
+            @test res.kc ≈ refKappa(refArgs...) rtol = 1e-12
+            @test res.mi ≈ refMutualInformation(refArgs...) rtol = 1e-11
+            @test res.vi ≈ refVariationOfInformation(refArgs...) rtol = 1e-11
             @test res.ic ≈ refInterclassCorr(goldRand, segmRand, 1) rtol = 1e-10
             @test res.md ≈ refMahalanobis(goldRand, segmRand, 1) rtol = 1e-8
 

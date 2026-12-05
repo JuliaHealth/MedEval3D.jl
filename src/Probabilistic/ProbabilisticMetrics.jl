@@ -61,17 +61,21 @@ using ..BasicStructs, Parameters
 
 
 """
-calculate Cohen Cappa  based on precalulated constants
-TnTpFpFns - list of basic metrics - in the order [tn,tp,fp,fn ] 
-return Cohen Cappa
+    calculateCohenCappa(tn, tp, fp, fn)::Float64
+
+Cohen kappa `(agreement - chance) / (n - chance)` from the four confusion counts, with
+`agreement = tp + tn`, `chance = ((tn + fn) * (tn + fp) + (fp + tp) * (fn + tp)) / n` and
+`n = tn + tp + fp + fn` (Taha and Hanbury 2015). `NaN` when both masks are empty or both
+fill the whole volume.
 """
 function calculateCohenCappa(tn,tp,fp, fn ) ::Float64
+    # Float64 before any product: the CUDA kernel hands over UInt32 counts, and the products wrap
+    tn, tp, fp, fn = Float64(tn), Float64(tp), Float64(fp), Float64(fn)
     agreement = tp + tn 
     chance_0 = (tn+fn)*(tn+fp) 
     chance_1 = (fp+tp)*(fn+tp) 
-    chance = chance_0 + chance_1 
     sum = (tn + fn + fp + tp) 
-    chance::Float32 = chance/sum 
+    chance = (chance_0 + chance_1)/sum 
     return (agreement - chance)/(sum - chance) 
 end #calculateVolumeMetric
 

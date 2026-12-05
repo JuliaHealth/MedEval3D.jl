@@ -251,6 +251,7 @@ y[1]^2+y[2]^2+y[3]^2#should be 4.28
 
 
 
+#= pasted kernel debug output, kept as a comment so that the file parses
 x 1  y 3 z 1   xMeta 0  xdim 0 offset 0  idX 1  yMeta 0  ydim 0 offset 0  idy 3  zMeta 0  zdim 0 offset 0  
 x 2  y 3 z 1   xMeta 0  xdim 0 offset 0  idX 2  yMeta 0  ydim 0 offset 0  idy 3  zMeta 0  zdim 0 offset 0
 x 3  y 3 z 1   xMeta 0  xdim 0 offset 0  idX 3  yMeta 0  ydim 0 offset 0  idy 3  zMeta 0  zdim 0 offset 0
@@ -597,3 +598,4 @@ x 7  y 2 z 7   xMeta 2  xdim 0 offset 6  idX 1  yMeta 0  ydim 0 offset 0  idy 2 
 x 7  y 5 z 7   xMeta 2  xdim 0 offset 6  idX 1  yMeta 1  ydim 0 offset 4  idy 1  zMeta 3  zdim 0 offset 6
 x 7  y 6 z 7   xMeta 2  xdim 0 offset 6  idX 1  yMeta 1  ydim 0 offset 4  idy 2  zMeta 3  zdim 0 offset 6
 x 7  y 7 z 7   xMeta 2  xdim 0 offset 6  idX 1  yMeta 1  ydim 0 offset 4  idy 3  zMeta 3  zdim 0 offset 6
+=#

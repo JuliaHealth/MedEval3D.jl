@@ -193,8 +193,9 @@ end
     distance_transform_edt(mask::AbstractArray{Bool})
 
 Exact Euclidean distance from every `true` element of `mask` to the nearest `false`
-element; `false` elements get 0. Same definition as `scipy.ndimage.distance_transform_edt`.
-Runs on the CPU.
+element, in units of array elements; `false` elements get 0. Same definition as
+`scipy.ndimage.distance_transform_edt` with unit sampling. A mask without any `false`
+element gives `Inf` everywhere. Runs on the CPU.
 """
 function distance_transform_edt(mask::AbstractArray{Bool,N}) where {N}
     squared = [m ? Inf : 0.0 for m in mask]
@@ -280,8 +281,10 @@ function hausdorffdt_loss(input::AbstractArray{Float32}, target::AbstractArray{F
 
     # after the permute the layout is (N, C, spatial...), so dimension 2 is the channel
     if !include_background && size(input, 2) > 1
-        input = input[:, 2:end, :, :, :]
-        target = target[:, 2:end, :, :, :]
+        # one colon per spatial dimension, so a 4D input stays 4D
+        spatial = ntuple(_ -> Colon(), ndims(input) - 2)
+        input = input[:, 2:end, spatial...]
+        target = target[:, 2:end, spatial...]
     end
 
     pred_mask = input .> 0.5f0

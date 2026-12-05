@@ -13,8 +13,25 @@ constants associated with image over which we will evaluate segmentations
     numberOfVox::Int64 # number of voxels in image
 end #ImageConstants
 """
-configuration struct that when passed will marks what kind of metrics we are intrested in 
-    
+    ConfigurtationStruct(; dice=false, jaccard=false, gce=false, vol=false, randInd=false,
+        ic=false, kc=false, mi=false, vi=false, md=false, hd=false, sliceWiseMetrics=false)
+
+Marks the metrics `calcMetricGlobal` computes. Every field is a `Bool` and defaults to
+`false`:
+
+- `dice`: Dice coefficient
+- `jaccard`: Jaccard coefficient
+- `gce`: global consistency error
+- `vol`: volume similarity
+- `randInd`: adjusted Rand index
+- `ic`: interclass correlation
+- `kc`: Cohen kappa
+- `mi`: mutual information
+- `vi`: variation of information
+- `md`: Mahalanobis distance
+- `hd`: Hausdorff distance. `calcMetricGlobal` does not compute it; the Hausdorff kernel is
+  in the CUDA extension, see `MedEval3D.cudaExtension`.
+- `sliceWiseMetrics`: not used by `calcMetricGlobal`.
 """
 @with_kw struct ConfigurtationStruct
     sliceWiseMetrics::Bool = false# if it will be marked as true metrics will be calculated not only globally but also 
@@ -33,7 +50,11 @@ end #ConfigurtationStruct
 
 
 """
-Struct holding all resulting metrics - if some metric was not calculated its value is just -1  
+    ResultMetrics
+
+Result of `calcMetricGlobal`: one `Float64` field per metric, with the field names of
+`ConfigurtationStruct` (`dice`, `jaccard`, `gce`, `vol`, `randInd`, `ic`, `kc`, `mi`, `vi`,
+`md`, `hd`). A metric that was not requested keeps the value -1.0.
 """
 @with_kw mutable struct ResultMetrics
     dice::Float64 = -1.0 #dice coefficient

@@ -44,8 +44,12 @@ include("referenceImplementations.jl")
 
 @testset "MedEval3D portable" begin
     include("testPackageLoading.jl")
+    include("testHostUtils.jl")
+    include("testFormulas.jl")
     include("testConfusionCounts.jl")
     include("testMetrics.jl")
+    include("testEdgeCases.jl")
     include("testMahalanobis.jl")
     include("testLosses.jl")
+    include("testLossesReference.jl")
 end
